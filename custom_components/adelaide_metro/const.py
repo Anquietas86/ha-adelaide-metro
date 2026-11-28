@@ -20,6 +20,10 @@ DEFAULT_ALERT_GRACE_MINUTES = 30
 # Leaving stops blank monitors at most this many stops per entry
 MAX_AUTO_DISCOVERED_STOPS = 40
 
+# Stop sensor unique IDs are f"{STOP_UNIQUE_ID_PREFIX}{stop_id}{suffix}"
+STOP_UNIQUE_ID_PREFIX = "adelaide_metro_"
+NEXT_DEPARTURE_SUFFIX = "_next_departure"
+
 REALTIME_BASE_URL = "https://gtfs.adelaidemetro.com.au/v1/realtime"
 STATIC_GTFS_URL = "https://gtfs.adelaidemetro.com.au/v1/static/latest/google_transit.zip"
 TRIP_UPDATES_URL = f"{REALTIME_BASE_URL}/trip_updates"

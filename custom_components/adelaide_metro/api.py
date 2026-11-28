@@ -255,13 +255,14 @@ def _read_calendar(zf: zipfile.ZipFile) -> ServiceCalendar:
 
 def parse_static_gtfs(
     data: bytes,
-    routes: set[str] | frozenset[str] = frozenset(),
-    stops: set[str] | frozenset[str] = frozenset(),
+    keep_routes: set[str] | frozenset[str] = frozenset(),
+    keep_stops: set[str] | frozenset[str] = frozenset(),
 ) -> StaticGtfs:
     """Parse a static GTFS zip. Blocking; run in an executor.
 
-    Timetables are only kept for ``stops`` (when given) or for every stop on
-    ``routes`` (when no stops are given), to keep memory down.
+    Timetables are only kept for ``keep_stops`` (when given) or for every stop
+    on ``keep_routes`` (when no stops are given), to keep memory down. With
+    neither, no timetables are kept.
     """
     with zipfile.ZipFile(BytesIO(data)) as zf:
         stops: dict[str, StopInfo] = {}
@@ -330,7 +331,7 @@ def parse_static_gtfs(
             if not trip or not stop_id or not trip.route_id:
                 continue
             route_stops[trip.route_id].add(stop_id)
-            if (stop_id in stops) if stops else (trip.route_id in routes):
+            if (stop_id in keep_stops) if keep_stops else (trip.route_id in keep_routes):
                 secs = parse_gtfs_time(row.get("departure_time") or row.get("arrival_time") or "")
                 if secs is not None:
                     schedules[stop_id].append((secs, trip.trip_id))

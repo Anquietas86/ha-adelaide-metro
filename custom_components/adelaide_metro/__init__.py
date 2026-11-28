@@ -3,6 +3,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -22,7 +23,7 @@ from .const import (
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import AdelaideMetroDataUpdateCoordinator
+from .coordinator import REPAIR_ISSUE_KEYS, AdelaideMetroDataUpdateCoordinator
 from .entity import remove_empty_devices
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -73,3 +74,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clear this entry's repair issues so they don't outlive the integration."""
+    for key in REPAIR_ISSUE_KEYS:
+        ir.async_delete_issue(hass, DOMAIN, f"{key}_{entry.entry_id}")

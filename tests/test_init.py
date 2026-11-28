@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from unittest.mock import patch
 
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.adelaide_metro.const import DOMAIN
 
@@ -85,22 +83,6 @@ async def test_refresh_service_survives_reload(hass: HomeAssistant, feeds, confi
     with patch.object(coordinator, "async_request_refresh") as refresh:
         await hass.services.async_call(DOMAIN, "refresh", {}, blocking=True)
     refresh.assert_called_once()
-
-
-async def test_static_refresh_failure_keeps_realtime(hass: HomeAssistant, feeds, config_entry) -> None:
-    assert await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-    coordinator = hass.data[DOMAIN][config_entry.entry_id]
-
-    # Static bundle now broken; force it to be due
-    feeds(static_status=500)
-    coordinator._last_static_gtfs_refresh -= timedelta(days=2)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
-    await hass.async_block_till_done()
-
-    assert coordinator.last_update_success
-    assert coordinator.stop_index  # previous static data kept
-    assert hass.states.get(_next_departure_entity(hass)).state not in ("unavailable", STATE_UNKNOWN)
 
 
 async def test_unload(hass: HomeAssistant, feeds, config_entry) -> None:

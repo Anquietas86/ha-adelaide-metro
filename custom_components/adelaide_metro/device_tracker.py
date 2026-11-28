@@ -71,7 +71,6 @@ async def async_setup_entry(
 class AdelaideMetroVehicleTracker(AssistantExposureMixin, CoordinatorEntity, TrackerEntity):
     _attr_has_entity_name = True
     _attr_source_type = SourceType.GPS
-    _attr_force_update = True
 
     def __init__(self, coordinator, vehicle: dict) -> None:
         super().__init__(coordinator)
