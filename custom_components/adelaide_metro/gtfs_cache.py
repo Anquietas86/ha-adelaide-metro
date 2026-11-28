@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import zipfile
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 from aiohttp import ClientError
@@ -100,6 +102,13 @@ class StaticGtfsCache:
                 _LOGGER.warning("Static GTFS download failed, using cached copy: %s", err)
                 return await self.hass.async_add_executor_job(self._read_zip)
             raise
+
+        # Never let a maintenance page or truncated body replace a good bundle
+        if not zipfile.is_zipfile(BytesIO(data)):
+            if meta:
+                _LOGGER.warning("Static GTFS download was not a valid zip, using cached copy")
+                return await self.hass.async_add_executor_job(self._read_zip)
+            raise zipfile.BadZipFile("Static GTFS download was not a valid zip")
 
         await self.hass.async_add_executor_job(self._write, data, new_meta)
         return data

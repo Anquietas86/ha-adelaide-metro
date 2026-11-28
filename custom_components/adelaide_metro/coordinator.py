@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import zipfile
 from datetime import UTC, date, datetime, timedelta
@@ -8,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from aiohttp import ClientError
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -29,6 +32,8 @@ from .const import (
     DEFAULT_STATIC_GTFS_REFRESH_HOURS,
     DOMAIN,
     MAX_AUTO_DISCOVERED_STOPS,
+    NEXT_DEPARTURE_SUFFIX,
+    STOP_UNIQUE_ID_PREFIX,
 )
 from .gtfs_cache import StaticGtfsCache
 from .schedule import (
@@ -44,11 +49,23 @@ _LOGGER = logging.getLogger(__name__)
 # Live vs timetabled times further apart than this are treated as different runs
 MAX_INFERRED_DELAY = timedelta(hours=3)
 
+# Repair issue IDs are f"{key}_{entry_id}"
+REPAIR_ISSUE_KEYS = ("unknown_routes", "unknown_stops", "too_many_stops")
+
 
 def _translated_text(translated) -> str | None:
     if not translated or not translated.translation:
         return None
     return translated.translation[0].text or None
+
+
+def _fallback_alert_id(alert, informed: list[dict]) -> str:
+    """Stable id for an alert the feed sent without one, from what it says and affects."""
+    payload = json.dumps(
+        [_translated_text(alert.header_text), sorted(informed, key=lambda i: (i["route_id"] or "", i["stop_id"] or ""))],
+        sort_keys=True,
+    )
+    return "noid_" + hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
@@ -73,7 +90,7 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
             entry.data.get(CONF_STOPS, []),
         )
         self.stops = (
-            [s.strip() for s in raw_stops] if isinstance(raw_stops, str)
+            [s.strip() for s in raw_stops.split(",") if s.strip()] if isinstance(raw_stops, str)
             else raw_stops if raw_stops else []
         )
 
@@ -183,7 +200,11 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
         ]
 
     def _filter_alerts(self, alerts: list[dict], monitored_route_ids: set[str]) -> list[dict]:
+        # Monitored stops plus every stop on a configured route, so the route
+        # disruption sensor sees stop-level alerts anywhere on its line
         stop_ids = set(self.stops)
+        for route_id in self.routes:
+            stop_ids.update(self.route_stops.get(route_id, set()))
         relevant = []
         for alert in alerts:
             for informed in alert.get("informed_entities", []):
@@ -228,7 +249,12 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
             self.discovered_stop_count = len(discovered)
             # Only pick the stop set once per load so entities don't come and go
             if not self.stops:
-                self.stops = sorted(discovered)[:MAX_AUTO_DISCOVERED_STOPS]
+                # Keep stops that already have sensors first, so a timetable
+                # change that adds or drops a stop doesn't shuffle (and delete)
+                # the user's existing sensors
+                previous = sorted(self._previously_monitored_stops() & discovered)
+                rest = sorted(discovered - set(previous))
+                self.stops = (previous + rest)[:MAX_AUTO_DISCOVERED_STOPS]
                 _LOGGER.info(
                     "Auto-discovered %d stops across %d route(s), monitoring %d",
                     len(discovered),
@@ -245,6 +271,20 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
         self.missing_routes = {r for r in self.routes if r not in self.route_index}
         self.missing_stops = {s for s in self._configured_stops if s not in self.stop_index}
         self._update_repair_issues()
+
+    def _previously_monitored_stops(self) -> set[str]:
+        """Stop IDs that already have a next-departure sensor for this entry."""
+        registry = er.async_get(self.hass)
+        stops = set()
+        for reg_entry in er.async_entries_for_config_entry(registry, self.entry.entry_id):
+            unique_id = reg_entry.unique_id
+            if (
+                reg_entry.domain == "sensor"
+                and unique_id.startswith(STOP_UNIQUE_ID_PREFIX)
+                and unique_id.endswith(NEXT_DEPARTURE_SUFFIX)
+            ):
+                stops.add(unique_id[len(STOP_UNIQUE_ID_PREFIX) : -len(NEXT_DEPARTURE_SUFFIX)])
+        return stops
 
     def _update_repair_issues(self) -> None:
         entry_id = self.entry.entry_id
@@ -455,17 +495,39 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
                     no_data_at_stop.setdefault(stop_id, set()).add(trip_id)
                     continue
 
-                if event is None or event.time < now_ts:
+                if event is None:
+                    # Delay-only update: timetable plus the delay. The trip is
+                    # hidden from the timetable fill below, so without this it
+                    # would vanish from the stop entirely.
+                    delay_event = None
+                    if stu.HasField("departure") and stu.departure.HasField("delay"):
+                        delay_event = stu.departure
+                    elif stu.HasField("arrival") and stu.arrival.HasField("delay"):
+                        delay_event = stu.arrival
+                    if delay_event is None:
+                        no_data_at_stop.setdefault(stop_id, set()).add(trip_id)
+                        continue
+                    delay = int(delay_event.delay)
+                    scheduled = self._scheduled_time_for(
+                        stop_id, trip_id, service_date, now - timedelta(seconds=max(delay, 0))
+                    )
+                    if scheduled is None or scheduled + delay < now_ts:
+                        continue
+                    live_time = scheduled + delay
+                    delay_source = "feed"
+                elif event.time < now_ts:
                     continue
+                else:
+                    live_time = int(event.time)
+                    delay = event.delay if event.HasField("delay") else None
+                    delay_source = "feed" if delay is not None else None
+                    if delay is None:
+                        timetabled = self._timetabled_time(stop_id, trip_id, service_date, live_time)
+                        if timetabled is not None:
+                            delay = live_time - timetabled
+                            delay_source = "timetable"
 
-                dep = self._departure(trip_id, route_id, stop_id, int(event.time))
-                delay = event.delay if event.HasField("delay") else None
-                delay_source = "feed" if delay is not None else None
-                if delay is None:
-                    timetabled = self._timetabled_time(stop_id, trip_id, service_date, int(event.time))
-                    if timetabled is not None:
-                        delay = int(event.time) - timetabled
-                        delay_source = "timetable"
+                dep = self._departure(trip_id, route_id, stop_id, live_time)
                 dep.update(
                     {
                         "direction_id": (
@@ -477,7 +539,7 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
                         "delay": delay,
                         "delay_minutes": round(delay / 60) if delay is not None else None,
                         "delay_source": delay_source,
-                        "scheduled_time": int(event.time) - delay if delay is not None else None,
+                        "scheduled_time": live_time - delay if delay is not None else None,
                         "realtime": True,
                         "vehicle_id": vehicle_id,
                         "vehicle_label": vehicle_label,
@@ -537,7 +599,7 @@ class AdelaideMetroDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             alerts.append(
                 {
-                    "id": entity.id,
+                    "id": entity.id or _fallback_alert_id(alert, informed),
                     "header": _translated_text(alert.header_text),
                     "description": _translated_text(alert.description_text),
                     "url": _translated_text(alert.url),

@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, NEXT_DEPARTURE_SUFFIX, STOP_UNIQUE_ID_PREFIX
 from .entity import AssistantExposureMixin, remove_orphaned_entities
 
 _LOGGER = logging.getLogger(__name__)
@@ -243,7 +243,7 @@ class AdelaideMetroNextDepartureSensor(AdelaideMetroBaseSensor):
 
     def __init__(self, coordinator, stop_id: str) -> None:
         super().__init__(coordinator, stop_id, "next departure")
-        self._attr_unique_id = f"adelaide_metro_{stop_id}_next_departure"
+        self._attr_unique_id = f"{STOP_UNIQUE_ID_PREFIX}{stop_id}{NEXT_DEPARTURE_SUFFIX}"
         self._attr_icon = "mdi:bus-clock"
 
     @property
